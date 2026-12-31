@@ -1,115 +1,33 @@
+
 workflows:
-  android-workflow:
-    name: ModernStrike3D - Unity Android APK
-    max_build_duration: 120
-    instance_type: mac_mini_m2
+  android-apk:
+    name: Modern Strike 3D
+    max_build_duration: 60
     environment:
-      unity: 2022.3.62f1
-      groups:
-        - unity_credentials
-      vars:
-        ZIP_FILE: "ModernStrikeUnity_OPTION_B_FIXED.zip"
-
-    cache:
-      cache_paths:
-        - ~/Library/Unity/cache
-        - ~/.gradle/caches
-        - ~/.android
-
+      java: 17
     scripts:
-      - name: Extract and locate Unity project
+      - name: Find and extract ZIP
         script: |
-          set -euo pipefail
-          ZIP_FILE="${ZIP_FILE:-ModernStrikeUnity_OPTION_B_FIXED.zip}"
-          if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: $ZIP_FILE not found in repository root."
+          echo "FILES IN REPOSITORY:"
+          find . -maxdepth 3 -type f
+          ZIP=$(find . -maxdepth 3 -type f -iname "*.zip" | head -n 1)
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: No ZIP file found"
             exit 1
           fi
-          rm -rf extracted_project
-          mkdir -p extracted_project
-          unzip -oq "$ZIP_FILE" -d extracted_project
-          PROJECT_FILE="$(find extracted_project -type f -path '*/ProjectSettings/ProjectVersion.txt' -print -quit)"
-          if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: ZIP does not contain a Unity project (ProjectSettings/ProjectVersion.txt missing)."
+          mkdir -p project
+          unzip -o "$ZIP" -d project
+      - name: Build APK
+        script: |
+          SETTINGS=$(find project -name settings.gradle -o -name settings.gradle.kts | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "ERROR: settings.gradle not found"
             exit 1
           fi
-          PROJECT_DIR="$(dirname "$(dirname "$PROJECT_FILE")")"
-          test -d "$PROJECT_DIR/Assets" || { echo "ERROR: Assets folder missing."; exit 1; }
-          test -d "$PROJECT_DIR/Packages" || { echo "ERROR: Packages folder missing."; exit 1; }
-          test -f "$PROJECT_DIR/Assets/Editor/BuildScript.cs" || { echo "ERROR: BuildScript.cs missing."; exit 1; }
-          echo "$PROJECT_DIR" > /tmp/unity_project_dir.txt
-          echo "Unity project found at: $PROJECT_DIR"
-          ls -la "$PROJECT_DIR"
-
-      - name: Check Unity cloud license credentials
-        script: |
-          set -euo pipefail
-          if [ -n "${UNITY_LICENSE:-}" ]; then
-            echo "OK: Found UNITY_LICENSE (Personal .ulf base64)."
-          elif [ -n "${UNITY_EMAIL:-}" ] && [ -n "${UNITY_PASSWORD:-}" ] && [ -n "${UNITY_SERIAL:-}" ]; then
-            echo "OK: Found UNITY_EMAIL, UNITY_PASSWORD, UNITY_SERIAL (Pro/Plus)."
-          else
-            echo "ERROR: Missing Unity credentials in Codemagic group unity_credentials."
-            echo "Add either:"
-            echo "  1) UNITY_EMAIL + UNITY_PASSWORD + UNITY_SERIAL (Unity Plus/Pro)"
-            echo "  2) UNITY_LICENSE (Unity Personal, base64 of Unity_lic.ulf)"
-            exit 1
-          fi
-
-      - name: Activate Unity license
-        script: |
-          set -euo pipefail
-          UNITY_CLI="$UNITY_HOME/Contents/MacOS/Unity"
-          test -x "$UNITY_CLI" || { echo "ERROR: Unity executable not found: $UNITY_CLI"; exit 1; }
-
-          if [ -n "${UNITY_LICENSE:-}" ]; then
-            echo "Activating via UNITY_LICENSE (.ulf)..."
-            mkdir -p "$HOME/Library/Application Support/Unity"
-            sudo mkdir -p "/Library/Application Support/Unity"
-            echo "$UNITY_LICENSE" | base64 --decode > "$HOME/Library/Application Support/Unity/Unity_lic.ulf"
-            sudo cp "$HOME/Library/Application Support/Unity/Unity_lic.ulf" "/Library/Application Support/Unity/Unity_lic.ulf"
-          else
-            echo "Activating via UNITY_EMAIL / UNITY_PASSWORD / UNITY_SERIAL..."
-            set +e
-            "$UNITY_CLI" -batchmode -quit -logFile unity-activation.log -serial "$UNITY_SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD"
-            STATUS=$?
-            set -e
-            if [ "$STATUS" -ne 0 ]; then
-              cat unity-activation.log || true
-              echo "ERROR: Unity license activation failed. Check serial/account or use UNITY_LICENSE."
-              exit "$STATUS"
-            fi
-          fi
-
-      - name: Build Android ARM64 APK
-        script: |
-          set -euo pipefail
-          PROJECT_DIR="$(cat /tmp/unity_project_dir.txt)"
-          UNITY_BIN="$UNITY_HOME/Contents/MacOS/Unity"
-          chmod +x "$PROJECT_DIR/build_android.sh"
-          cd "$PROJECT_DIR"
-          export UNITY_BIN
-          ./build_android.sh
-
-      - name: Verify APK artifact
-        script: |
-          set -euo pipefail
-          PROJECT_DIR="$(cat /tmp/unity_project_dir.txt)"
-          APK="$PROJECT_DIR/android/ModernStrike3D.apk"
-          test -s "$APK" || { echo "ERROR: APK was not generated at $APK"; exit 1; }
-          ls -lh "$APK"
-          mkdir -p "$CM_BUILD_DIR/output"
-          cp "$APK" "$CM_BUILD_DIR/output/ModernStrike3D.apk"
-
+          DIR=$(dirname "$SETTINGS")
+          cd "$DIR"
+          gradle wrapper
+          chmod +x gradlew
+          ./gradlew :android:assembleDebug
     artifacts:
-      - output/ModernStrike3D.apk
-      - extracted_project/**/unity-build.log
-      - unity-activation.log
-
-    publishing:
-      scripts:
-        - name: Return Unity license
-          script: |
-            if [ -n "${UNITY_SERIAL:-}" ] && [ -z "${UNITY_LICENSE:-}" ]; then
-              "$UNITY_HOME/Contents/MacOS/Unity" -batchmode -quit -returnlicense -logFile - -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
-            fi
+      - "**/*.apk"
