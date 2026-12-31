@@ -1,0 +1,62 @@
+workflows:
+  android-workflow:
+    name: ModernStrike3D - Unity Android APK
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+    environment:
+      unity: 2022.3.62f1
+      groups:
+        - unity_credentials
+    scripts:
+      - name: Validate Unity project and cloud license
+        script: |
+          set -euo pipefail
+          test -d Assets || { echo "ERROR: Assets/ missing. Upload the contents of this project to the repository root."; exit 1; }
+          test -d Packages || { echo "ERROR: Packages/ missing."; exit 1; }
+          test -d ProjectSettings || { echo "ERROR: ProjectSettings/ missing."; exit 1; }
+          test -f Assets/Editor/BuildScript.cs || { echo "ERROR: Assets/Editor/BuildScript.cs missing."; exit 1; }
+          for key in UNITY_EMAIL UNITY_PASSWORD UNITY_SERIAL; do
+            if [ -z "${!key:-}" ]; then
+              echo "ERROR: Missing secret $key in the unity_credentials group."
+              echo "Codemagic's documented Unity cloud workflow requires a valid Unity Plus or Pro serial/license."
+              echo "Unity Personal is not supported for Codemagic cloud activation. Do not enter a Personal account password as a substitute for a serial."
+              exit 1
+            fi
+          done
+      - name: Activate Unity license
+        script: |
+          set -euo pipefail
+          UNITY_CLI="$UNITY_HOME/Contents/MacOS/Unity"
+          test -x "$UNITY_CLI" || { echo "ERROR: Unity executable not found: $UNITY_CLI"; exit 1; }
+          set +e
+          "$UNITY_CLI" -batchmode -quit -logFile unity-activation.log \
+            -serial "$UNITY_SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD"
+          STATUS=$?
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            cat unity-activation.log || true
+            echo "ERROR: Unity cloud license activation failed. Check license entitlement and credentials in Codemagic; HTTP 401 is an authentication/permission failure."
+            exit "$STATUS"
+          fi
+      - name: Build Android ARM64 APK
+        script: |
+          set -euo pipefail
+          chmod +x ./build_android.sh
+          export UNITY_BIN="$UNITY_HOME/Contents/MacOS/Unity"
+          ./build_android.sh
+      - name: Verify APK artifact
+        script: |
+          set -euo pipefail
+          test -s android/ModernStrike3D.apk
+          echo "APK generated:"
+          ls -lh android/ModernStrike3D.apk
+    artifacts:
+      - android/ModernStrike3D.apk
+      - unity-build.log
+      - unity-activation.log
+    publishing:
+      scripts:
+        - name: Return Unity license
+          script: |
+            "$UNITY_HOME/Contents/MacOS/Unity" -batchmode -quit -returnlicense -logFile - \
+              -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
