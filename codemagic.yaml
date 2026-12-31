@@ -7,16 +7,25 @@ workflows:
       unity: 2022.3.62f1
       groups:
         - unity_credentials
+      vars:
+        ZIP_FILE: "ModernStrikeUnity_OPTION_B_FIXED.zip"
+
+    cache:
+      cache_paths:
+        - ~/Library/Unity/cache
+        - ~/.gradle/caches
+        - ~/.android
 
     scripts:
       - name: Extract and locate Unity project
         script: |
           set -euo pipefail
-          ZIP_FILE="ModernStrikeUnity_OPTION_B_FIXED.zip"
+          ZIP_FILE="${ZIP_FILE:-ModernStrikeUnity_OPTION_B_FIXED.zip}"
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: $ZIP_FILE not found in repository root."
             exit 1
           fi
+          rm -rf extracted_project
           mkdir -p extracted_project
           unzip -oq "$ZIP_FILE" -d extracted_project
           PROJECT_FILE="$(find extracted_project -type f -path '*/ProjectSettings/ProjectVersion.txt' -print -quit)"
@@ -25,8 +34,8 @@ workflows:
             exit 1
           fi
           PROJECT_DIR="$(dirname "$(dirname "$PROJECT_FILE")")"
-          test -d "$PROJECT_DIR/Assets" || { echo "ERROR: Assets folder missing in extracted project."; exit 1; }
-          test -d "$PROJECT_DIR/Packages" || { echo "ERROR: Packages folder missing in extracted project."; exit 1; }
+          test -d "$PROJECT_DIR/Assets" || { echo "ERROR: Assets folder missing."; exit 1; }
+          test -d "$PROJECT_DIR/Packages" || { echo "ERROR: Packages folder missing."; exit 1; }
           test -f "$PROJECT_DIR/Assets/Editor/BuildScript.cs" || { echo "ERROR: BuildScript.cs missing."; exit 1; }
           echo "$PROJECT_DIR" > /tmp/unity_project_dir.txt
           echo "Unity project found at: $PROJECT_DIR"
@@ -35,27 +44,41 @@ workflows:
       - name: Check Unity cloud license credentials
         script: |
           set -euo pipefail
-          for key in UNITY_EMAIL UNITY_PASSWORD UNITY_SERIAL; do
-            if [ -z "${!key:-}" ]; then
-              echo "ERROR: Missing $key in Codemagic environment group unity_credentials."
-              exit 1
-            fi
-          done
+          if [ -n "${UNITY_LICENSE:-}" ]; then
+            echo "OK: Found UNITY_LICENSE (Personal .ulf base64)."
+          elif [ -n "${UNITY_EMAIL:-}" ] && [ -n "${UNITY_PASSWORD:-}" ] && [ -n "${UNITY_SERIAL:-}" ]; then
+            echo "OK: Found UNITY_EMAIL, UNITY_PASSWORD, UNITY_SERIAL (Pro/Plus)."
+          else
+            echo "ERROR: Missing Unity credentials in Codemagic group unity_credentials."
+            echo "Add either:"
+            echo "  1) UNITY_EMAIL + UNITY_PASSWORD + UNITY_SERIAL (Unity Plus/Pro)"
+            echo "  2) UNITY_LICENSE (Unity Personal, base64 of Unity_lic.ulf)"
+            exit 1
+          fi
 
       - name: Activate Unity license
         script: |
           set -euo pipefail
           UNITY_CLI="$UNITY_HOME/Contents/MacOS/Unity"
           test -x "$UNITY_CLI" || { echo "ERROR: Unity executable not found: $UNITY_CLI"; exit 1; }
-          set +e
-          "$UNITY_CLI" -batchmode -quit -logFile unity-activation.log \\
-            -serial "$UNITY_SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD"
-          STATUS=$?
-          set -e
-          if [ "$STATUS" -ne 0 ]; then
-            cat unity-activation.log || true
-            echo "ERROR: Unity license activation failed. Check the Unity license and credentials."
-            exit "$STATUS"
+
+          if [ -n "${UNITY_LICENSE:-}" ]; then
+            echo "Activating via UNITY_LICENSE (.ulf)..."
+            mkdir -p "$HOME/Library/Application Support/Unity"
+            sudo mkdir -p "/Library/Application Support/Unity"
+            echo "$UNITY_LICENSE" | base64 --decode > "$HOME/Library/Application Support/Unity/Unity_lic.ulf"
+            sudo cp "$HOME/Library/Application Support/Unity/Unity_lic.ulf" "/Library/Application Support/Unity/Unity_lic.ulf"
+          else
+            echo "Activating via UNITY_EMAIL / UNITY_PASSWORD / UNITY_SERIAL..."
+            set +e
+            "$UNITY_CLI" -batchmode -quit -logFile unity-activation.log -serial "$UNITY_SERIAL" -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD"
+            STATUS=$?
+            set -e
+            if [ "$STATUS" -ne 0 ]; then
+              cat unity-activation.log || true
+              echo "ERROR: Unity license activation failed. Check serial/account or use UNITY_LICENSE."
+              exit "$STATUS"
+            fi
           fi
 
       - name: Build Android ARM64 APK
@@ -87,5 +110,6 @@ workflows:
       scripts:
         - name: Return Unity license
           script: |
-            "$UNITY_HOME/Contents/MacOS/Unity" -batchmode -quit -returnlicense -logFile - \\
-              -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
+            if [ -n "${UNITY_SERIAL:-}" ] && [ -z "${UNITY_LICENSE:-}" ]; then
+              "$UNITY_HOME/Contents/MacOS/Unity" -batchmode -quit -returnlicense -logFile - -username "$UNITY_EMAIL" -password "$UNITY_PASSWORD" || true
+            fi
